@@ -768,7 +768,5 @@ elif section == "Settings":
             with connect() as db: db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",values.items())
             audit("settings_updated",organization.strip())
             st.success("Library settings saved."); st.rerun()
-    st.divider(); st.subheader("Your data")
-    total,loans,members,overdue=metric_data(); st.markdown(f"<div class='note'>Your records are stored locally in <code>library.db</code> alongside this app. Current workspace: {total} copies | {members} members | {loans} active loans.</div>",unsafe_allow_html=True)
 
 
