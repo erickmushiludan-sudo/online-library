@@ -1,4 +1,4 @@
-"""Shelfwise â€” a configurable library management application."""
+"""Shelfwise ” a configurable library management application."""
 from __future__ import annotations
 
 import sqlite3
