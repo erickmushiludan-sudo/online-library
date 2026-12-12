@@ -1,4 +1,4 @@
-# Shelfwise â€” Online Library Management System
+# Shelfwise - Online Library Management System
 
 Shelfwise is a configurable library management app for public, school, academic, workplace, community, and specialist libraries. It includes a catalog, member register, checkout and returns workflow, overdue tracking, collection reports, and settings for each library. Its code uses OOP domain classes (`Book`, `Member`, `Loan`), a `LibraryService` for library workflows, and a `LibraryRepository` for database access.
 
