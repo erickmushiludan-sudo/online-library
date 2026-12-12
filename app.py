@@ -2,17 +2,32 @@
 from __future__ import annotations
 
 import sqlite3
+import os
+import io
+import zipfile
+import hmac
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from database import open_connection
 from security import AuthService
 
 DB_PATH = Path(__file__).with_name("library.db")
 AUTH_PATH = Path(__file__).with_name("auth.db")
-auth = AuthService(AUTH_PATH, DB_PATH.parent)
+try:
+    DATABASE_URL=os.getenv("DATABASE_URL","") or st.secrets.get("database_url","")
+except Exception:
+    DATABASE_URL=os.getenv("DATABASE_URL","")
+auth = AuthService(AUTH_PATH, DB_PATH.parent, DATABASE_URL)
+try:
+    OIDC_ENABLED = bool(st.secrets.get("auth", {}).get("client_id"))
+    BOOTSTRAP_TOKEN = os.getenv("SHELFWISE_BOOTSTRAP_TOKEN", "") or st.secrets.get("bootstrap_token", "")
+except Exception:
+    OIDC_ENABLED = False
+    BOOTSTRAP_TOKEN = os.getenv("SHELFWISE_BOOTSTRAP_TOKEN", "")
 
 
 @dataclass
@@ -63,7 +78,10 @@ class LibraryRepository:
     """Database boundary: all SQL reads and writes pass through this class."""
     def fetch(self, sql: str, params=()) -> pd.DataFrame:
         with connect() as db:
-            return pd.read_sql_query(sql, db, params=params)
+            cursor=db.execute(sql,params)
+            rows=cursor.fetchall()
+            columns=[column.name if hasattr(column,"name") else column[0] for column in (cursor.description or [])]
+            return pd.DataFrame(rows,columns=columns)
 
     def execute(self, sql: str, params=()) -> None:
         with connect() as db:
@@ -81,14 +99,14 @@ class LibraryService:
         self.repository = repository
 
     def catalog(self) -> pd.DataFrame:
-        return self.repository.fetch("""SELECT b.id AS ID,b.title AS Title,b.author AS Author,b.isbn AS 'ISBN / ID',b.category AS Category,b.location AS Location,
+        return self.repository.fetch("""SELECT b.id AS ID,b.title AS Title,b.author AS Author,b.isbn AS "ISBN / ID",b.category AS Category,b.location AS Location,
           b.total_copies AS Copies,(b.total_copies-COALESCE(x.borrowed,0)) AS Available FROM books b
           LEFT JOIN (SELECT book_id,COUNT(*) borrowed FROM loans WHERE returned_on IS NULL GROUP BY book_id) x ON x.book_id=b.id ORDER BY b.title""")
 
     def members(self, include_archived: bool = False) -> pd.DataFrame:
         status_clause = "" if include_archived else "WHERE m.active=1"
-        return self.repository.fetch(f"""SELECT m.id AS ID,COALESCE(m.member_code,'-') AS 'Member ID',m.name AS Name,m.member_type AS Type,
-          m.email AS Email,m.phone AS Phone,m.joined_on AS 'Joined',COALESCE(l.open_loans,0) AS 'On loan',
+        return self.repository.fetch(f"""SELECT m.id AS ID,COALESCE(m.member_code,'-') AS "Member ID",m.name AS Name,m.member_type AS Type,
+          m.email AS Email,m.phone AS Phone,m.joined_on AS "Joined",COALESCE(l.open_loans,0) AS "On loan",
           CASE WHEN m.active=1 THEN 'Active' ELSE 'Archived' END AS Status
           FROM members m LEFT JOIN (SELECT member_id,COUNT(*) open_loans FROM loans WHERE returned_on IS NULL GROUP BY member_id) l ON l.member_id=m.id
           {status_clause} ORDER BY m.name""")
@@ -107,6 +125,7 @@ class LibraryService:
         if not book.is_available:
             raise ValueError("There are no available copies of that resource.")
         with connect() as db:
+            db.lock_row("books", book.id)
             available = db.execute("SELECT total_copies-(SELECT COUNT(*) FROM loans WHERE book_id=books.id AND returned_on IS NULL) FROM books WHERE id=?", (book.id,)).fetchone()
             if available is None or available[0] < 1:
                 raise ValueError("There are no available copies of that resource.")
@@ -159,11 +178,33 @@ library = LibraryService(repository)
 
 
 def connect():
-    db_path = Path(st.session_state.get("auth_user", {}).get("database_path", DB_PATH))
-    db = sqlite3.connect(db_path, timeout=20)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
-    return db
+    active_user=st.session_state.get("auth_user",{})
+    db_path=Path(active_user.get("database_path",DB_PATH))
+    schema=active_user.get("database_schema","public")
+    return open_connection(DATABASE_URL,db_path,schema)
+
+
+def integrity_errors():
+    try:
+        import psycopg
+        return (sqlite3.IntegrityError,psycopg.IntegrityError)
+    except ImportError:
+        return (sqlite3.IntegrityError,)
+
+
+def workspace_export():
+    if DATABASE_URL:
+        output=io.BytesIO()
+        with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+            for table in ("books","members","loans","settings","audit_log"):
+                archive.writestr(f"{table}.csv",query(f"SELECT * FROM {table}").to_csv(index=False))
+        return output.getvalue(),"shelfwise-workspace-export.zip","application/zip"
+    with sqlite3.connect(st.session_state["auth_user"]["database_path"]) as source:
+        backup_db=sqlite3.connect(":memory:")
+        source.backup(backup_db)
+        backup_bytes=backup_db.serialize()
+        backup_db.close()
+    return backup_bytes,f"shelfwise-{st.session_state['auth_user']['organization_id']}-backup.db","application/octet-stream"
 
 
 def initialize(seed_demo=False):
@@ -187,6 +228,12 @@ def initialize(seed_demo=False):
           member_id INTEGER NOT NULL REFERENCES members(id), checked_out TEXT NOT NULL,
           due_date TEXT NOT NULL, returned_on TEXT DEFAULT NULL);
         CREATE INDEX IF NOT EXISTS loans_open ON loans(returned_on, due_date);
+        CREATE INDEX IF NOT EXISTS loans_book_open ON loans(book_id, returned_on);
+        CREATE INDEX IF NOT EXISTS loans_member_open ON loans(member_id, returned_on);
+        CREATE INDEX IF NOT EXISTS books_title ON books(title);
+        CREATE INDEX IF NOT EXISTS books_category ON books(category);
+        CREATE INDEX IF NOT EXISTS members_name ON members(name);
+        CREATE INDEX IF NOT EXISTS members_code ON members(member_code);
         """)
         defaults = {"organization": "Community Library", "organization_type": "Public library",
                     "loan_days": "14", "currency": "KES", "fine_per_day": "0", "contact": ""}
@@ -252,16 +299,23 @@ h1{font-size:2.15rem!important;font-weight:700!important} h2{font-size:1.35rem!i
 div.stButton>button[kind="primary"]{background:var(--green);border:0;border-radius:9px;font-weight:600;color:#fff}
 div.stButton>button{border-radius:9px} .stTextInput input,.stNumberInput input,.stSelectbox>div>div{border-radius:8px}
 [data-testid="stForm"]{border:0!important;padding:0!important}
+[data-testid="stVerticalBlockBorderWrapper"]{background:#fbfdff;border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 40px #49352e12}
 div[data-testid="stDataFrame"]{border:1px solid var(--line);border-radius:11px;overflow:hidden}
 .note{padding:1rem 1.1rem;background:var(--mint);border-radius:10px;color:#573d33;font-size:.88rem}
+.auth-brand{text-align:center;color:var(--green);font-size:.78rem;font-weight:800;letter-spacing:.2em;margin:.15rem 0 1.25rem}
+.auth-help{text-align:center;color:var(--muted);font-size:.9rem;margin-top:-.4rem;margin-bottom:1.4rem}
 footer{visibility:hidden}
 </style>""", unsafe_allow_html=True)
 
 if auth.needs_setup():
+    if DATABASE_URL and not BOOTSTRAP_TOKEN:
+        st.error("Company database setup is locked. Configure SHELFWISE_BOOTSTRAP_TOKEN as a deployment secret before creating the first owner account.")
+        st.stop()
     st.markdown("<div class='eyebrow'>First time setup</div>", unsafe_allow_html=True)
     st.title("Create your secure library workspace")
     st.markdown("Set up your organization and owner account. Passwords are stored as salted PBKDF2 hashes.")
     with st.form("first_owner_setup"):
+        bootstrap_entry=st.text_input("One-time setup token",type="password") if DATABASE_URL else ""
         organization_name=st.text_input("Organization name")
         library_types=["Public library","School library","Academic library","Workplace library","Specialist library","Community library","Other"]
         library_type=st.selectbox("Library type",library_types)
@@ -272,7 +326,8 @@ if auth.needs_setup():
         include_demo=st.checkbox("Start with sample books and members",value=False)
         submitted=st.form_submit_button("Create secure workspace",type="primary")
     if submitted:
-        if not all((organization_name.strip(),full_name.strip(),username.strip())): st.error("Complete the organization name, owner name, and username.")
+        if DATABASE_URL and not hmac.compare_digest(bootstrap_entry,BOOTSTRAP_TOKEN): st.error("The one-time setup token is incorrect.")
+        elif not all((organization_name.strip(),full_name.strip(),username.strip())): st.error("Complete the organization name, owner name, and username.")
         elif len(password)<12: st.error("Use a password with at least 12 characters.")
         elif password!=confirm_password: st.error("The passwords do not match.")
         elif auth.organization_exists(organization_name): st.error("An organization with that name already exists.")
@@ -287,23 +342,59 @@ if auth.needs_setup():
                                    [("organization",organization_name.strip()),("organization_type",library_type)])
                 audit("workspace_created",organization_name.strip())
                 st.rerun()
-            except sqlite3.IntegrityError:
+            except integrity_errors():
                 st.error("That username is already in use. Choose another one.")
     st.stop()
 
+if OIDC_ENABLED:
+    if st.user.is_logged_in:
+        oidc_email = str(st.user.email or "").strip().lower()
+        oidc_user = auth.authenticate_oidc(oidc_email)
+        if oidc_user is None:
+            st.error("Your company account is not provisioned for a Shelfwise library. Ask your library administrator to add your company email under Staff access.")
+            if st.button("Sign out of company account"):
+                st.logout()
+            st.stop()
+        st.session_state["auth_user"] = oidc_user
+    else:
+        st.session_state.pop("auth_user", None)
+
 if not st.session_state.get("auth_user"):
-    st.markdown("<div class='eyebrow'>Staff sign in</div>", unsafe_allow_html=True)
-    st.title("Welcome back")
-    with st.form("staff_login"):
-        login_name=st.text_input("Username")
-        login_password=st.text_input("Password",type="password")
-        login_submitted=st.form_submit_button("Sign in",type="primary",use_container_width=True)
-    if login_submitted:
-        signed_in=auth.authenticate(login_name,login_password)
-        if signed_in:
-            st.session_state["auth_user"]=signed_in
-            st.rerun()
-        st.error("Sign-in failed. Check your details; repeated failed attempts are temporarily rate-limited.")
+    _, auth_column, _ = st.columns([1.1, 1.05, 1.1])
+    with auth_column:
+        with st.container(border=True):
+            st.markdown("<div class='auth-brand'>SHELFWISE</div>", unsafe_allow_html=True)
+            if st.session_state.get("exit_requested"):
+                st.title("Youâ€™re signed out")
+                st.markdown("<div class='auth-help'>Your Shelfwise session has ended. You can close this browser tab to leave the system.</div>", unsafe_allow_html=True)
+                if st.button("Return to sign in",type="primary",use_container_width=True):
+                    st.session_state["exit_requested"] = False
+                    st.rerun()
+                st.stop()
+            st.title("Welcome back")
+            st.markdown("<div class='auth-help'>Sign in to your library workspace.</div>", unsafe_allow_html=True)
+            if st.session_state.pop("signed_out_notice", False):
+                st.success("You have signed out successfully.")
+            if OIDC_ENABLED:
+                if st.button("Sign in with company account",type="primary",use_container_width=True):
+                    st.login()
+            else:
+                with st.form("staff_login"):
+                    login_name=st.text_input("Username",placeholder="Enter your staff username")
+                    login_password=st.text_input("Password",type="password",placeholder="Enter your password")
+                    login_submitted=st.form_submit_button("Sign in",type="primary",use_container_width=True)
+                if login_submitted:
+                    signed_in=auth.authenticate(login_name,login_password)
+                    if signed_in:
+                        st.session_state["auth_user"]=signed_in
+                        st.session_state["signed_out_notice"] = False
+                        st.session_state["exit_requested"] = False
+                        st.rerun()
+                    st.error("Sign-in failed. Check your details; repeated failed attempts are temporarily rate-limited.")
+            st.divider()
+            if st.button("Exit Shelfwise",use_container_width=True):
+                st.session_state["exit_requested"] = True
+                st.rerun()
     st.stop()
 
 current_user=auth.get_active_session(int(st.session_state["auth_user"]["id"]))
@@ -328,6 +419,10 @@ with st.sidebar:
     st.caption("Organization data is isolated from other libraries.")
     if st.button("Sign out",use_container_width=True):
         st.session_state.pop("auth_user",None)
+        st.session_state["signed_out_notice"] = True
+        st.session_state["exit_requested"] = False
+        if OIDC_ENABLED and st.user.is_logged_in:
+            st.logout()
         st.rerun()
 
 org = setting("organization")
@@ -345,7 +440,7 @@ if section == "Overview":
     left, right = st.columns([1.55,1], gap="large")
     with left:
         st.subheader("Due dates & checkouts")
-        recent = query("""SELECT b.title AS Title,m.name AS Member,l.checked_out AS 'Checked out',l.due_date AS 'Due date',
+        recent = query("""SELECT b.title AS Title,m.name AS Member,l.checked_out AS "Checked out",l.due_date AS "Due date",
           CASE WHEN l.due_date < date('now','localtime') THEN 'Overdue' ELSE 'On time' END AS Status
           FROM loans l JOIN books b ON b.id=l.book_id JOIN members m ON m.id=l.member_id
           WHERE l.returned_on IS NULL ORDER BY l.due_date LIMIT 7""")
@@ -431,7 +526,7 @@ elif section == "Members":
                                 with connect() as db: db.execute("INSERT INTO members(name,email,phone,member_type,member_code) VALUES (?,?,?,?,?)",(name.strip(),email.strip(),phone.strip(),kind,code.strip() or None))
                                 audit("member_registered",name.strip())
                                 st.success(f"Registered {name}."); st.rerun()
-                            except sqlite3.IntegrityError: st.error("That member ID is already in use.")
+                            except integrity_errors(): st.error("That member ID is already in use.")
             else: st.info("Your account has read-only access to member records.")
     with directory:
         st.markdown("### Member directory")
@@ -491,8 +586,8 @@ elif section == "Circulation":
                         st.success(f"Checked out to {member_label}."); st.rerun()
                     except ValueError as error: st.error(str(error))
     with tab2:
-        open_loans=query("""SELECT l.id AS Loan,b.title AS Resource,b.author AS Author,m.name AS Member,COALESCE(m.member_code,'-') AS 'Member ID',
-          l.checked_out AS 'Checked out',l.due_date AS 'Due date',CASE WHEN l.due_date<date('now','localtime') THEN 'Overdue' ELSE 'On time' END AS Status
+        open_loans=query("""SELECT l.id AS Loan,b.title AS Resource,b.author AS Author,m.name AS Member,COALESCE(m.member_code,'-') AS "Member ID",
+          l.checked_out AS "Checked out",l.due_date AS "Due date",CASE WHEN l.due_date<date('now','localtime') THEN 'Overdue' ELSE 'On time' END AS Status
           FROM loans l JOIN books b ON b.id=l.book_id JOIN members m ON m.id=l.member_id WHERE l.returned_on IS NULL ORDER BY l.due_date""")
         if open_loans.empty: st.info("No active loans.")
         else:
@@ -526,7 +621,7 @@ elif section == "Reports":
     category_choice=filters[1].selectbox("Category",["All categories"]+all_categories,key="report_category")
     search=filters[2].text_input("Find title or member",placeholder="Type to filter results...",key="report_search")
     date_range=filters[3].date_input("Checkout dates",value=(date.today()-timedelta(days=365),date.today()),key="report_dates")
-    history=query("""SELECT l.id AS Loan,b.id AS BookID,b.title AS Resource,b.author AS Author,b.category AS Category,m.name AS Member,l.checked_out AS 'Checked out',l.due_date AS 'Due date',COALESCE(l.returned_on,'Active') AS Returned FROM loans l JOIN books b ON b.id=l.book_id JOIN members m ON m.id=l.member_id ORDER BY l.checked_out DESC""")
+    history=query("""SELECT l.id AS Loan,b.id AS BookID,b.title AS Resource,b.author AS Author,b.category AS Category,m.name AS Member,l.checked_out AS "Checked out",l.due_date AS "Due date",COALESCE(l.returned_on,'Active') AS Returned FROM loans l JOIN books b ON b.id=l.book_id JOIN members m ON m.id=l.member_id ORDER BY l.checked_out DESC""")
     book_data=library.catalog()
     if category_choice!="All categories":
         book_data=book_data[book_data["Category"]==category_choice]
@@ -578,19 +673,28 @@ elif section == "Staff access":
     st.markdown("<div class='subtitle'>Manage who can use this library and review the activity history.</div>", unsafe_allow_html=True)
     with st.expander("+ Add a staff account"):
         with st.form("create_staff",clear_on_submit=True):
-            c1,c2=st.columns(2); staff_name=c1.text_input("Full name"); staff_username=c2.text_input("Username"); c1,c2=st.columns(2); staff_password=c1.text_input("Temporary password (12+ characters)",type="password"); staff_role=c2.selectbox("Role",["Administrator","Librarian","Viewer"])
+            c1,c2=st.columns(2); staff_name=c1.text_input("Full name"); staff_username=c2.text_input("Company email" if OIDC_ENABLED else "Username")
+            if not OIDC_ENABLED:
+                staff_password=st.text_input("Temporary password (12+ characters)",type="password")
+            else:
+                staff_password=""
+                st.caption("Staff sign in with the company identity provider; provision the exact email address used by SSO.")
+            staff_role=st.selectbox("Role",["Administrator","Librarian","Viewer"])
             if st.form_submit_button("Create staff account",type="primary"):
                 if not staff_name.strip() or not staff_username.strip(): st.error("Enter a name and username.")
                 else:
                     try:
-                        auth.create_user(current_user["organization_id"],staff_username,staff_name,staff_password,staff_role)
+                        if OIDC_ENABLED:
+                            auth.create_oidc_user(current_user["organization_id"],staff_username,staff_name,staff_role)
+                        else:
+                            auth.create_user(current_user["organization_id"],staff_username,staff_name,staff_password,staff_role)
                         audit("staff_account_created",f"{staff_username.strip()} | {staff_role}")
                         st.success(f"Account created for {staff_name}."); st.rerun()
-                    except (ValueError,sqlite3.IntegrityError) as error: st.error(str(error) if isinstance(error,ValueError) else "That username is already in use.")
+                    except (ValueError,)+integrity_errors() as error: st.error(str(error) if isinstance(error,ValueError) else "That username is already in use.")
     users=auth.list_users(current_user["organization_id"])
     if users:
         st.subheader("Accounts in this organization")
-        st.dataframe(pd.DataFrame([dict(user) for user in users]).drop(columns=["id"]),use_container_width=True,hide_index=True)
+        st.dataframe(pd.DataFrame([dict(zip(user.keys(), user)) for user in users]).drop(columns=["id"]),use_container_width=True,hide_index=True)
         editable=[user for user in users if user["role"]!="Owner"]
         if editable:
             editable_by_id={int(user["id"]):user for user in editable}
@@ -620,13 +724,12 @@ elif section == "Staff access":
         st.dataframe(audit_rows,use_container_width=True,hide_index=True)
         st.download_button("Download audit history | CSV",audit_rows.to_csv(index=False).encode("utf-8-sig"),"shelfwise-audit.csv","text/csv")
     with st.expander("Download a library database backup"):
-        st.warning("This backup contains member and loan records. Store it securely and limit access.")
-        with sqlite3.connect(current_user["database_path"]) as source:
-            backup_db=sqlite3.connect(":memory:")
-            source.backup(backup_db)
-            backup_bytes=backup_db.serialize()
-            backup_db.close()
-        st.download_button("Download SQLite backup",backup_bytes,f"shelfwise-{current_user['organization_id']}-backup.db","application/octet-stream")
+        if DATABASE_URL:
+            st.warning("This CSV export contains member and loan records. It is not a substitute for automated PostgreSQL backups and restore testing.")
+        else:
+            st.warning("This backup contains member and loan records. Store it securely and limit access.")
+        backup_bytes,backup_name,backup_type=workspace_export()
+        st.download_button("Download workspace export",backup_bytes,backup_name,backup_type)
     if current_user["role"]=="Owner":
         with st.expander("Create a separate library organization"):
             st.caption("Each organization receives a separate local database and a separate owner account.")
@@ -641,14 +744,17 @@ elif section == "Staff access":
                         try:
                             org_id=auth.create_workspace(new_org,new_type,new_owner,new_owner_name,new_owner_password)
                             old_user=current_user
-                            st.session_state["auth_user"]={**current_user,"database_path":str(DB_PATH.parent/f"library_org_{org_id}.db")}
+                            if DATABASE_URL:
+                                st.session_state["auth_user"]={**current_user,"database_schema":f"library_org_{org_id}"}
+                            else:
+                                st.session_state["auth_user"]={**current_user,"database_path":str(DB_PATH.parent/f"library_org_{org_id}.db")}
                             initialize()
                             with connect() as db:
                                 db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[("organization",new_org.strip()),("organization_type",new_type)])
                             st.session_state["auth_user"]=old_user
                             audit("organization_created",new_org.strip())
                             st.success(f"Created separate workspace for {new_org}."); st.rerun()
-                        except sqlite3.IntegrityError: st.error("That username is already in use.")
+                        except integrity_errors(): st.error("That username is already in use.")
 
 elif section == "Settings":
     st.markdown("<div class='eyebrow'>Workspace</div>", unsafe_allow_html=True); st.title("Library settings")
@@ -662,7 +768,5 @@ elif section == "Settings":
             with connect() as db: db.executemany("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",values.items())
             audit("settings_updated",organization.strip())
             st.success("Library settings saved."); st.rerun()
-    st.divider(); st.subheader("Your data")
-    total,loans,members,overdue=metric_data(); st.markdown(f"<div class='note'>Your records are stored locally in <code>library.db</code> alongside this app. Current workspace: {total} copies | {members} members | {loans} active loans.</div>",unsafe_allow_html=True)
 
 
