@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+library.db
+library.db-shm
+library.db-wal
+library_org_*.db
+library_org_*.db-shm
+library_org_*.db-wal
+auth.db
+.streamlit/secrets.toml
+
