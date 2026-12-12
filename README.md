@@ -1,41 +1,50 @@
-# Shelfwise - Online Library Management System
+# Shelfwise â€” Library Management
 
-Shelfwise is a configurable library management app for public, school, academic, workplace, community, and specialist libraries. It includes a catalog, member register, checkout and returns workflow, overdue tracking, collection reports, and settings for each library. Its code uses OOP domain classes (`Book`, `Member`, `Loan`), a `LibraryService` for library workflows, and a `LibraryRepository` for database access.
+Shelfwise supports public, academic, school, workplace, community, and specialist libraries. The app uses OOP domain models (`Book`, `Member`, and `Loan`), a `LibraryService` for workflows, and a `LibraryRepository` for database access.
 
-## Run locally
+## Local development
 
 Requires Python 3.10 or newer.
 
-```bash
+```powershell
 python -m venv .venv
-# Windows PowerShell
 .venv\Scripts\Activate.ps1
-# macOS / Linux: source .venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The first launch asks you to create an organization and owner account. It uses the existing `library.db` file if present, preserving its records. New workspaces start empty unless you choose sample records during setup. Database files are excluded from Git.
+With no deployment secrets configured, the app uses local SQLite and password sign-in. The first run asks you to create an organization and owner. Local database and secret files are excluded from Git.
 
-## Staff accounts and organization separation
+## Shared production database and company SSO
 
-On first launch, Shelfwise asks you to create the library organization and its owner account. Existing `library.db` records are retained and assigned to that first organization. Sample records are optional during setup. Passwords are stored as salted PBKDF2 hashes; the app rate-limits repeated sign-in failures.
+The app can connect to PostgreSQL using `database_url`. Organization records are stored in separate PostgreSQL schemas; staff and organization registry data live in `public`. PostgreSQL supports multiple app instances sharing one database. `psycopg` is installed from `requirements.txt`.
 
-An Owner or Administrator can create staff accounts with Administrator, Librarian, or Viewer roles. Librarians can manage catalog and member records and use circulation; Viewers have read-only access. Owners can create additional organizations. Each organization receives its own SQLite database file, and the Staff access page includes a CSV audit log and a database backup download.
+For hosted deployments, add secrets in the hosting provider's secret manager. Do not commit actual credentials. A configuration template is in `.streamlit/secrets.toml.example`:
 
-## Put it online
+- `database_url`: managed PostgreSQL connection URL with TLS enabled.
+- `bootstrap_token`: a long random, one-time token. It protects initial owner setup while the database has no accounts. Remove or rotate it after setup.
+- `[auth]`: Streamlit OIDC configuration for the company's identity provider. Configure the exact redirect URL in the identity provider console. Supported providers depend on OIDC metadata availability.
 
-Deploy the repository to a Streamlit-compatible host and set its start command to `streamlit run app.py`. The current version adds accounts, basic staff roles, organization-level file separation, audit history, and manual database backups. It still uses local SQLite files. That is suitable for a local pilot, but it is **not yet a large-company production deployment**: multiple app servers will not share these files, automated backup restoration is not configured, and authentication does not yet include company SSO or MFA.
+When OIDC is configured, password login is disabled. A library administrator provisions each staff member by their exact verified company email under **Staff access** and assigns a role. OIDC confirms identity; Shelfwise roles grant app permissions. The initial owner username must be their company email. Set allowed users/groups and MFA policy in the identity provider.
 
-Before company-wide use, move organization data to managed PostgreSQL, deploy on persistent shared infrastructure, configure HTTPS and company SSO/MFA, automate encrypted backups and restore drills, and run load and security reviews. User accounts currently use a single-factor password login. Hosting provider credentials and organization identity-provider details are needed to complete those deployment integrations.
+## Production operations still required
 
-## Features
+This is a production-oriented foundation, not a completed enterprise service. Before company-wide use:
 
-- Configurable library name, type, loan period, currency, contact, and fine settings
-- Searchable catalog with copy availability and shelf locations
-- Member register with optional unique member IDs
-- Checkout and return tracking with due dates and overdue status
-- Collection mix and checkout reports with CSV export
-- Interactive charts, tables, and metrics that respond to category, search, chart type, and date filters
-- Sample catalog and records on first launch
+1. Choose a managed PostgreSQL provider and a Streamlit-compatible host in the company's approved cloud/network.
+2. Configure OIDC, TLS, access restrictions, secrets, and a one-time bootstrap token.
+3. Move any existing local `auth.db` and organization database records to PostgreSQL before switching the live app. The app does not automatically migrate existing SQLite data; export and migration should be rehearsed against a copy first.
+4. Configure encrypted automated backups, retention, monitoring, and a tested restore procedure with your database host.
+5. Have the deployment reviewed for company privacy, retention, accessibility, threat model, and applicable data-protection requirements. Use synthetic data until approved.
+6. Load-test expected users and record counts, especially catalog/member search and circulation screens, before setting capacity targets.
+
+The Staff access page's download is a CSV data export when PostgreSQL is enabled; it is not a full database backup. Use the managed PostgreSQL backup service for recovery. PostgreSQL schemas separate organization namespaces within one database; use separate databases/credentials or database-enforced row-level security if your threat model requires hard tenant boundaries.
+
+## Main features
+
+- Searchable catalog, member register, circulation, returns, renewals, overdue tracking, and fines
+- CSV catalog import, reports, interactive charts, and export
+- Configurable library identity, loan period, currency, and fine rules
+- Owner, Administrator, Librarian, and Viewer access roles
+- Organization workspaces and audit history
 
