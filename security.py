@@ -6,6 +6,7 @@ import hmac
 import secrets
 import sqlite3
 from pathlib import Path
+from database import open_connection
 
 
 class AuthService:
@@ -14,15 +15,13 @@ class AuthService:
     ROLES = ("Owner", "Administrator", "Librarian", "Viewer")
     ITERATIONS = 600_000
 
-    def __init__(self, auth_path: Path, data_dir: Path):
+    def __init__(self, auth_path: Path, data_dir: Path, database_url: str = ""):
         self.auth_path = auth_path
         self.data_dir = data_dir
+        self.database_url=database_url
 
     def connect(self):
-        db = sqlite3.connect(self.auth_path, timeout=20)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        return db
+        return open_connection(self.database_url,self.auth_path,"public")
 
     def initialize(self) -> None:
         with self.connect() as db:
@@ -64,9 +63,11 @@ class AuthService:
     def create_organization(self, name: str, library_type: str, data_file: str = "") -> int:
         with self.connect() as db:
             pending_name = f"pending_{secrets.token_hex(8)}"
-            cursor = db.execute("INSERT INTO organizations(name,library_type,database_name) VALUES (?,?,?)", (name.strip(), library_type, pending_name))
-            organization_id = int(cursor.lastrowid)
-            db.execute("UPDATE organizations SET database_name=? WHERE id=?", (data_file or f"library_org_{organization_id}.db", organization_id))
+            cursor = db.execute("INSERT INTO organizations(name,library_type,database_name) VALUES (?,?,?) RETURNING id", (name.strip(), library_type, pending_name)) if self.database_url else db.execute("INSERT INTO organizations(name,library_type,database_name) VALUES (?,?,?)", (name.strip(), library_type, pending_name))
+            organization_id = int(cursor.fetchone()[0]) if self.database_url else int(cursor.lastrowid)
+            database_name=f"library_org_{organization_id}" if self.database_url else (data_file or f"library_org_{organization_id}.db")
+            if self.database_url: db.create_schema(database_name)
+            db.execute("UPDATE organizations SET database_name=? WHERE id=?", (database_name, organization_id))
             return organization_id
 
     def create_owner(self, organization_id: int, username: str, full_name: str, password: str) -> None:
@@ -81,9 +82,10 @@ class AuthService:
         encoded_password=self._hash_password(password)
         with self.connect() as db:
             pending_name=f"pending_{secrets.token_hex(8)}"
-            cursor=db.execute("INSERT INTO organizations(name,library_type,database_name) VALUES (?,?,?)",(name.strip(),library_type,pending_name))
-            organization_id=int(cursor.lastrowid)
-            database_name="library.db" if preserve_database else f"library_org_{organization_id}.db"
+            cursor=db.execute("INSERT INTO organizations(name,library_type,database_name) VALUES (?,?,?) RETURNING id",(name.strip(),library_type,pending_name)) if self.database_url else db.execute("INSERT INTO organizations(name,library_type,database_name) VALUES (?,?,?)",(name.strip(),library_type,pending_name))
+            organization_id=int(cursor.fetchone()[0]) if self.database_url else int(cursor.lastrowid)
+            database_name=f"library_org_{organization_id}" if self.database_url else ("library.db" if preserve_database else f"library_org_{organization_id}.db")
+            if self.database_url: db.create_schema(database_name)
             db.execute("UPDATE organizations SET database_name=? WHERE id=?",(database_name,organization_id))
             db.execute("INSERT INTO staff_users(organization_id,username,full_name,password_hash,role) VALUES (?,?,?,?,?)",
                        (organization_id,username.strip().lower(),full_name.strip(),encoded_password,"Owner"))
@@ -105,9 +107,31 @@ class AuthService:
                 db.execute("INSERT INTO security_events(username,event) VALUES (?,?)", (normalized, "login_failed"))
                 return None
             db.execute("INSERT INTO security_events(username,event) VALUES (?,?)", (normalized, "login_success"))
-            user = dict(row)
+            user = dict(zip(row.keys(), row))
             user.pop("password_hash", None)
-            user["database_path"] = str(self.data_dir / user.pop("database_name"))
+            database_name=user.pop("database_name")
+            if self.database_url: user["database_schema"]=database_name
+            else: user["database_path"]=str(self.data_dir/database_name)
+            return user
+
+    def authenticate_oidc(self, email: str) -> dict | None:
+        """Resolve an already-provisioned staff account by verified OIDC email."""
+        normalized = email.strip().lower()
+        if not normalized:
+            return None
+        with self.connect() as db:
+            row = db.execute("""SELECT u.id,u.organization_id,u.username,u.full_name,u.role,
+                o.name AS organization,o.library_type,o.database_name
+                FROM staff_users u JOIN organizations o ON o.id=u.organization_id
+                WHERE u.username=? AND u.active=1 AND o.active=1""", (normalized,)).fetchone()
+            if not row:
+                return None
+            user = dict(zip(row.keys(), row))
+            database_name = user.pop("database_name")
+            if self.database_url:
+                user["database_schema"] = database_name
+            else:
+                user["database_path"] = str(self.data_dir / database_name)
             return user
 
     def create_user(self, organization_id: int, username: str, full_name: str, password: str, role: str) -> None:
@@ -118,6 +142,10 @@ class AuthService:
         with self.connect() as db:
             db.execute("INSERT INTO staff_users(organization_id,username,full_name,password_hash,role) VALUES (?,?,?,?,?)",
                        (organization_id, username.strip().lower(), full_name.strip(), self._hash_password(password), role))
+
+    def create_oidc_user(self, organization_id: int, email: str, full_name: str, role: str) -> None:
+        """Provision an account for SSO; no local password is issued or exposed."""
+        self.create_user(organization_id, email, full_name, secrets.token_urlsafe(32), role)
 
     def list_users(self, organization_id: int):
         with self.connect() as db:
@@ -131,8 +159,10 @@ class AuthService:
                 WHERE u.id=? AND u.active=1 AND o.active=1""", (user_id,)).fetchone()
             if not row:
                 return None
-            user = dict(row)
-            user["database_path"] = str(self.data_dir / user.pop("database_name"))
+            user = dict(zip(row.keys(), row))
+            database_name=user.pop("database_name")
+            if self.database_url: user["database_schema"]=database_name
+            else: user["database_path"]=str(self.data_dir/database_name)
             return user
 
     def update_user(self, actor: dict, user_id: int, role: str, active: bool) -> None:
