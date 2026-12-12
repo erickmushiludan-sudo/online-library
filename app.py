@@ -299,8 +299,11 @@ h1{font-size:2.15rem!important;font-weight:700!important} h2{font-size:1.35rem!i
 div.stButton>button[kind="primary"]{background:var(--green);border:0;border-radius:9px;font-weight:600;color:#fff}
 div.stButton>button{border-radius:9px} .stTextInput input,.stNumberInput input,.stSelectbox>div>div{border-radius:8px}
 [data-testid="stForm"]{border:0!important;padding:0!important}
+[data-testid="stVerticalBlockBorderWrapper"]{background:#fbfdff;border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 40px #49352e12}
 div[data-testid="stDataFrame"]{border:1px solid var(--line);border-radius:11px;overflow:hidden}
 .note{padding:1rem 1.1rem;background:var(--mint);border-radius:10px;color:#573d33;font-size:.88rem}
+.auth-brand{text-align:center;color:var(--green);font-size:.78rem;font-weight:800;letter-spacing:.2em;margin:.15rem 0 1.25rem}
+.auth-help{text-align:center;color:var(--muted);font-size:.9rem;margin-top:-.4rem;margin-bottom:1.4rem}
 footer{visibility:hidden}
 </style>""", unsafe_allow_html=True)
 
@@ -357,23 +360,41 @@ if OIDC_ENABLED:
         st.session_state.pop("auth_user", None)
 
 if not st.session_state.get("auth_user"):
-    st.markdown("<div class='eyebrow'>Staff sign in</div>", unsafe_allow_html=True)
-    st.title("Welcome back")
-    if OIDC_ENABLED:
-        st.caption("Sign in with your organization's identity provider.")
-        if st.button("Sign in with company account",type="primary",use_container_width=True):
-            st.login()
-    else:
-        with st.form("staff_login"):
-            login_name=st.text_input("Username")
-            login_password=st.text_input("Password",type="password")
-            login_submitted=st.form_submit_button("Sign in",type="primary",use_container_width=True)
-        if login_submitted:
-            signed_in=auth.authenticate(login_name,login_password)
-            if signed_in:
-                st.session_state["auth_user"]=signed_in
+    _, auth_column, _ = st.columns([1.1, 1.05, 1.1])
+    with auth_column:
+        with st.container(border=True):
+            st.markdown("<div class='auth-brand'>SHELFWISE</div>", unsafe_allow_html=True)
+            if st.session_state.get("exit_requested"):
+                st.title("Youâ€™re signed out")
+                st.markdown("<div class='auth-help'>Your Shelfwise session has ended. You can close this browser tab to leave the system.</div>", unsafe_allow_html=True)
+                if st.button("Return to sign in",type="primary",use_container_width=True):
+                    st.session_state["exit_requested"] = False
+                    st.rerun()
+                st.stop()
+            st.title("Welcome back")
+            st.markdown("<div class='auth-help'>Sign in to your library workspace.</div>", unsafe_allow_html=True)
+            if st.session_state.pop("signed_out_notice", False):
+                st.success("You have signed out successfully.")
+            if OIDC_ENABLED:
+                if st.button("Sign in with company account",type="primary",use_container_width=True):
+                    st.login()
+            else:
+                with st.form("staff_login"):
+                    login_name=st.text_input("Username",placeholder="Enter your staff username")
+                    login_password=st.text_input("Password",type="password",placeholder="Enter your password")
+                    login_submitted=st.form_submit_button("Sign in",type="primary",use_container_width=True)
+                if login_submitted:
+                    signed_in=auth.authenticate(login_name,login_password)
+                    if signed_in:
+                        st.session_state["auth_user"]=signed_in
+                        st.session_state["signed_out_notice"] = False
+                        st.session_state["exit_requested"] = False
+                        st.rerun()
+                    st.error("Sign-in failed. Check your details; repeated failed attempts are temporarily rate-limited.")
+            st.divider()
+            if st.button("Exit Shelfwise",use_container_width=True):
+                st.session_state["exit_requested"] = True
                 st.rerun()
-            st.error("Sign-in failed. Check your details; repeated failed attempts are temporarily rate-limited.")
     st.stop()
 
 current_user=auth.get_active_session(int(st.session_state["auth_user"]["id"]))
@@ -398,6 +419,8 @@ with st.sidebar:
     st.caption("Organization data is isolated from other libraries.")
     if st.button("Sign out",use_container_width=True):
         st.session_state.pop("auth_user",None)
+        st.session_state["signed_out_notice"] = True
+        st.session_state["exit_requested"] = False
         if OIDC_ENABLED and st.user.is_logged_in:
             st.logout()
         st.rerun()
