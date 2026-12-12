@@ -1,4 +1,4 @@
-"""Shelfwise ” a configurable library management application."""
+"""Shelfwise - a configurable library management application."""
 from __future__ import annotations
 
 import sqlite3
@@ -40,7 +40,7 @@ class Member:
 
     @property
     def label(self) -> str:
-        return f"{self.name}" + (f" Â· {self.member_code}" if self.member_code else "")
+        return f"{self.name}" + (f" - {self.member_code}" if self.member_code else "")
 
 
 @dataclass
@@ -87,7 +87,7 @@ class LibraryService:
 
     def members(self, include_archived: bool = False) -> pd.DataFrame:
         status_clause = "" if include_archived else "WHERE m.active=1"
-        return self.repository.fetch(f"""SELECT m.id AS ID,COALESCE(m.member_code,'â€”') AS 'Member ID',m.name AS Name,m.member_type AS Type,
+        return self.repository.fetch(f"""SELECT m.id AS ID,COALESCE(m.member_code,'-') AS 'Member ID',m.name AS Name,m.member_type AS Type,
           m.email AS Email,m.phone AS Phone,m.joined_on AS 'Joined',COALESCE(l.open_loans,0) AS 'On loan',
           CASE WHEN m.active=1 THEN 'Active' ELSE 'Archived' END AS Status
           FROM members m LEFT JOIN (SELECT member_id,COUNT(*) open_loans FROM loans WHERE returned_on IS NULL GROUP BY member_id) l ON l.member_id=m.id
@@ -194,11 +194,11 @@ def initialize(seed_demo=False):
         count = db.execute("SELECT COUNT(*) FROM books").fetchone()[0]
         if not count and seed_demo:
             db.executemany("INSERT INTO books(title,author,isbn,category,location,total_copies) VALUES (?,?,?,?,?,?)", [
-                ("The Quiet Architecture", "Mara Ellis", "978-1-5555-0101-1", "Design", "A Â· 12", 4),
-                ("Field Notes on Tomorrow", "Jonah Reed", "978-1-5555-0102-8", "Science", "B Â· 04", 3),
-                ("A Map of Small Things", "Amara Njeri", "978-1-5555-0103-5", "Literature", "C Â· 09", 2),
-                ("The Practical Handbook", "Robin Okafor", "978-1-5555-0104-2", "Reference", "R Â· 01", 5),
-                ("Learning Together", "Mina Patel", "978-1-5555-0105-9", "Education", "D Â· 03", 3)])
+                ("The Quiet Architecture", "Mara Ellis", "978-1-5555-0101-1", "Design", "A-12", 4),
+                ("Field Notes on Tomorrow", "Jonah Reed", "978-1-5555-0102-8", "Science", "B-04", 3),
+                ("A Map of Small Things", "Amara Njeri", "978-1-5555-0103-5", "Literature", "C-09", 2),
+                ("The Practical Handbook", "Robin Okafor", "978-1-5555-0104-2", "Reference", "R-01", 5),
+                ("Learning Together", "Mina Patel", "978-1-5555-0105-9", "Education", "D-03", 3)])
             db.executemany("INSERT INTO members(name,email,phone,member_type,member_code) VALUES (?,?,?,?,?)", [
                 ("Amina Hassan", "amina@example.org", "+254 700 000 001", "Student", "MBR-1001"),
                 ("Daniel Mwangi", "daniel@example.org", "+254 700 000 002", "Staff", "MBR-1002"),
@@ -233,7 +233,7 @@ def metric_data():
     return books, on_loan, members, overdue
 
 
-st.set_page_config(page_title="Shelfwise Â· Library workspace", page_icon="ðŸ“š", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Shelfwise | Library workspace", page_icon="S", layout="wide", initial_sidebar_state="expanded")
 auth.initialize()
 st.markdown("""
 <style>
@@ -265,7 +265,7 @@ if auth.needs_setup():
         organization_name=st.text_input("Organization name")
         library_types=["Public library","School library","Academic library","Workplace library","Specialist library","Community library","Other"]
         library_type=st.selectbox("Library type",library_types)
-        full_name=st.text_input("Ownerâ€™s full name")
+        full_name=st.text_input("Owner's full name")
         username=st.text_input("Owner username")
         password=st.text_input("Password (at least 12 characters)",type="password")
         confirm_password=st.text_input("Confirm password",type="password")
@@ -317,8 +317,8 @@ can_manage=current_user["role"] in ("Owner","Administrator","Librarian")
 is_admin=current_user["role"] in ("Owner","Administrator")
 
 with st.sidebar:
-    st.markdown("<div style='font-family:Manrope;font-size:1.28rem;font-weight:800;color:#49352e;padding:.4rem 0 1.2rem'>â—’ &nbsp; shelfwise</div>", unsafe_allow_html=True)
-    st.markdown(f"**{setting('organization')}**  \n{setting('organization_type')}  \n{current_user['full_name']} Â· {current_user['role']}")
+    st.markdown("<div style='font-family:Manrope;font-size:1.28rem;font-weight:800;color:#49352e;padding:.4rem 0 1.2rem'>SHELFWISE</div>", unsafe_allow_html=True)
+    st.markdown(f"**{setting('organization')}**  \n{setting('organization_type')}  \n{current_user['full_name']} | {current_user['role']}")
     st.divider()
     pages=["Overview","Books","Members","Reports"]
     if current_user["role"]!="Viewer": pages.append("Circulation")
@@ -334,7 +334,7 @@ org = setting("organization")
 if section == "Overview":
     st.markdown("<div class='eyebrow'>Your library at a glance</div>", unsafe_allow_html=True)
     st.title(f"Good day, {org}.")
-    st.markdown("<div class='subtitle'>Hereâ€™s whatâ€™s happening in your collection today.</div>", unsafe_allow_html=True)
+    st.markdown("<div class='subtitle'>Here's what's happening in your collection today.</div>", unsafe_allow_html=True)
     total, loans, members, overdue = metric_data()
     a,b,c,d = st.columns(4)
     a.metric("Collection", f"{total:,}", "total copies")
@@ -362,13 +362,13 @@ if section == "Overview":
                   LEFT JOIN (SELECT book_id,COUNT(*) borrowed FROM loans WHERE returned_on IS NULL GROUP BY book_id) x ON x.book_id=b.id
                   GROUP BY b.category ORDER BY Available DESC""")
             st.bar_chart(categories, x="Category", y=measure, color="#805642", height=245)
-        st.markdown("<div class='note'>Tip Â· Add clear shelf locations to help your team find a title quickly.</div>", unsafe_allow_html=True)
+        st.markdown("<div class='note'>Tip: Add clear shelf locations to help your team find a title quickly.</div>", unsafe_allow_html=True)
 
 elif section == "Books":
     st.markdown("<div class='eyebrow'>Collection</div>", unsafe_allow_html=True); st.title("Books & resources")
     st.markdown("<div class='subtitle'>Catalog books, learning materials, equipment, or any resource your library lends.</div>", unsafe_allow_html=True)
     if can_manage:
-        with st.expander("ï¼‹ Add a title to the catalog", expanded=False):
+        with st.expander("+ Add a title to the catalog", expanded=False):
             with st.form("add_book", clear_on_submit=True):
                 c1,c2 = st.columns(2); title=c1.text_input("Title *"); author=c2.text_input("Author / creator *")
                 c1,c2,c3 = st.columns(3); isbn=c1.text_input("ISBN / reference ID"); category=c2.text_input("Category", value="General"); location=c3.text_input("Shelf / location")
@@ -378,7 +378,7 @@ elif section == "Books":
                     else:
                         with connect() as db: db.execute("INSERT INTO books(title,author,isbn,category,location,total_copies) VALUES (?,?,?,?,?,?)",(title.strip(),author.strip(),isbn.strip(),category.strip() or "General",location.strip(),copies))
                         audit("book_added",title.strip())
-                        st.success(f"Added â€œ{title}â€ to the collection."); st.rerun()
+                        st.success(f'Added "{title}" to the collection.'); st.rerun()
         with st.expander("Import a catalog from CSV"):
             st.caption("Required columns: title, author. Optional columns: isbn, category, location, copies.")
             template=pd.DataFrame([{"title":"Example resource","author":"Creator name","isbn":"REF-001","category":"General","location":"A-01","copies":2}])
@@ -387,7 +387,7 @@ elif section == "Books":
             if catalog_file is not None:
                 try:
                     import_frame=pd.read_csv(catalog_file)
-                    st.caption(f"Preview Â· {len(import_frame)} rows")
+                    st.caption(f"Preview | {len(import_frame)} rows")
                     st.dataframe(import_frame.head(8),use_container_width=True,hide_index=True)
                     if st.button("Import catalog rows",type="primary",key="import_catalog"):
                         added,skipped=library.import_books(import_frame)
@@ -397,7 +397,7 @@ elif section == "Books":
                     st.error(f"Could not import this CSV: {error}")
     books=library.catalog()
     search_col, category_col, stock_col = st.columns([2,1,1])
-    find=search_col.text_input("Search the catalog", placeholder="Search title, author, category, or IDâ€¦")
+    find=search_col.text_input("Search the catalog", placeholder="Search title, author, category, or ID...")
     book_categories=sorted(books["Category"].dropna().unique().tolist()) if not books.empty else []
     category_filter=category_col.selectbox("Category",["All"]+book_categories,key="catalog_category")
     stock_filter=stock_col.selectbox("Availability",["All","Available now","Fully borrowed"],key="catalog_stock")
@@ -425,7 +425,7 @@ elif section == "Members":
                     phone=st.text_input("Phone number",placeholder="Include country code")
                     st.caption("Only the full name is required. Member IDs must be unique.")
                     if st.form_submit_button("Register member",type="primary",use_container_width=True):
-                        if not name.strip(): st.error("Enter the memberâ€™s name.")
+                        if not name.strip(): st.error("Enter the member's name.")
                         else:
                             try:
                                 with connect() as db: db.execute("INSERT INTO members(name,email,phone,member_type,member_code) VALUES (?,?,?,?,?)",(name.strip(),email.strip(),phone.strip(),kind,code.strip() or None))
@@ -444,7 +444,7 @@ elif section == "Members":
         metric2.metric("Archived",archived_count)
         metric3.metric("Open loans",active_loans)
         search_col,type_col,status_col=st.columns([1.5,1,1])
-        find=search_col.text_input("Search",placeholder="Name, ID, email, or phoneâ€¦",key="member_search")
+        find=search_col.text_input("Search",placeholder="Name, ID, email, or phone...",key="member_search")
         member_types=sorted(members["Type"].dropna().unique().tolist()) if not members.empty else []
         member_filter=type_col.selectbox("Type",["All"]+member_types,key="member_type_filter")
         member_status=status_col.selectbox("Status",["Active","Archived","All"],key="member_status_filter")
@@ -458,7 +458,7 @@ elif section == "Members":
                 removable=library.members(include_archived=True)
                 if removable.empty: st.info("There are no member records to remove.")
                 else:
-                    choices={f"{row.Name} Â· {row['Member ID']} Â· {row.Status}":int(row.ID) for _,row in removable.iterrows()}
+                    choices={f"{row.Name} | {row['Member ID']} | {row.Status}":int(row.ID) for _,row in removable.iterrows()}
                     selected=st.selectbox("Choose a member",list(choices),key="remove_member_select")
                     confirm=st.checkbox("I confirm that I want to remove this member.",key="remove_member_confirm")
                     if st.button("Remove member",type="primary",disabled=not confirm,key="remove_member_button"):
@@ -481,7 +481,7 @@ elif section == "Circulation":
         elif members.empty: st.info("Register a member before creating a checkout.")
         else:
             with st.form("checkout"):
-                book_map={f"{r.title} â€” {r.author} ({r.available} available)":Book(int(r.id),r.title,r.author,"",int(r.total_copies),int(r.available)) for r in books.itertuples()}
+                book_map={f"{r.title} - {r.author} ({r.available} available)":Book(int(r.id),r.title,r.author,"",int(r.total_copies),int(r.available)) for r in books.itertuples()}
                 member_map={member.label:member for member in (Member(int(r.id),r.name,"",r.member_code) for r in members.itertuples())}
                 book_label=st.selectbox("Resource",list(book_map)); member_label=st.selectbox("Member",list(member_map)); due=st.date_input("Due date",value=date.today()+timedelta(days=int(setting("loan_days","14"))),min_value=date.today())
                 if st.form_submit_button("Confirm checkout",type="primary"):
@@ -491,7 +491,7 @@ elif section == "Circulation":
                         st.success(f"Checked out to {member_label}."); st.rerun()
                     except ValueError as error: st.error(str(error))
     with tab2:
-        open_loans=query("""SELECT l.id AS Loan,b.title AS Resource,b.author AS Author,m.name AS Member,COALESCE(m.member_code,'â€”') AS 'Member ID',
+        open_loans=query("""SELECT l.id AS Loan,b.title AS Resource,b.author AS Author,m.name AS Member,COALESCE(m.member_code,'-') AS 'Member ID',
           l.checked_out AS 'Checked out',l.due_date AS 'Due date',CASE WHEN l.due_date<date('now','localtime') THEN 'Overdue' ELSE 'On time' END AS Status
           FROM loans l JOIN books b ON b.id=l.book_id JOIN members m ON m.id=l.member_id WHERE l.returned_on IS NULL ORDER BY l.due_date""")
         if open_loans.empty: st.info("No active loans.")
@@ -499,7 +499,7 @@ elif section == "Circulation":
             rate=float(setting("fine_per_day","0"))
             open_loans["Estimated fine"] = open_loans.apply(lambda row:f"{setting('currency','KES')} {Loan(int(row['Loan']),date.fromisoformat(row['Due date'])).fine(rate):,.2f}",axis=1)
             st.dataframe(open_loans.drop(columns=["Loan"]),use_container_width=True,hide_index=True)
-            loan_ids=dict(zip(open_loans.apply(lambda r:f"{r['Resource']} Â· {r['Member']} Â· due {r['Due date']}",axis=1),open_loans["Loan"].astype(int)))
+            loan_ids=dict(zip(open_loans.apply(lambda r:f"{r['Resource']} | {r['Member']} | due {r['Due date']}",axis=1),open_loans["Loan"].astype(int)))
             with st.form("return_book"):
                 selection=st.selectbox("Select a loan to return",list(loan_ids)); returned=st.date_input("Return date",value=date.today())
                 if st.form_submit_button("Record return",type="primary"):
@@ -524,7 +524,7 @@ elif section == "Reports":
     filters=st.columns([1.15,1.25,1.5,1.2])
     chart_kind=filters[0].selectbox("View",["Collection by category","Most borrowed titles","Checkout activity"],key="report_chart")
     category_choice=filters[1].selectbox("Category",["All categories"]+all_categories,key="report_category")
-    search=filters[2].text_input("Find title or member",placeholder="Type to filter resultsâ€¦",key="report_search")
+    search=filters[2].text_input("Find title or member",placeholder="Type to filter results...",key="report_search")
     date_range=filters[3].date_input("Checkout dates",value=(date.today()-timedelta(days=365),date.today()),key="report_dates")
     history=query("""SELECT l.id AS Loan,b.id AS BookID,b.title AS Resource,b.author AS Author,b.category AS Category,m.name AS Member,l.checked_out AS 'Checked out',l.due_date AS 'Due date',COALESCE(l.returned_on,'Active') AS Returned FROM loans l JOIN books b ON b.id=l.book_id JOIN members m ON m.id=l.member_id ORDER BY l.checked_out DESC""")
     book_data=library.catalog()
@@ -563,7 +563,7 @@ elif section == "Reports":
     with right:
         st.subheader("Titles in this view")
         st.dataframe(book_data[["Title","Author","Category","Copies","Available"]],use_container_width=True,hide_index=True,height=330)
-    st.subheader("Loan history Â· filtered results")
+    st.subheader("Loan history | filtered results")
     rate=float(setting("fine_per_day","0")); today=date.today()
     due_dates=pd.to_datetime(history["Due date"],errors="coerce")
     returned_dates=pd.to_datetime(history["Returned"].replace("Active",today.isoformat()),errors="coerce")
@@ -571,12 +571,12 @@ elif section == "Reports":
     currency=setting("currency","KES")
     history["Fine"]=history["Overdue days"].map(lambda days:f"{currency} {days*rate:,.2f}")
     st.dataframe(history.drop(columns=["Loan","BookID","Category","Author"]),use_container_width=True,hide_index=True)
-    st.download_button("Download filtered history Â· CSV",history.drop(columns=["Loan","BookID"]).to_csv(index=False).encode("utf-8-sig"),"library-loan-history.csv","text/csv")
+    st.download_button("Download filtered history | CSV",history.drop(columns=["Loan","BookID"]).to_csv(index=False).encode("utf-8-sig"),"library-loan-history.csv","text/csv")
 
 elif section == "Staff access":
     st.markdown("<div class='eyebrow'>Security & governance</div>", unsafe_allow_html=True); st.title("Staff access")
     st.markdown("<div class='subtitle'>Manage who can use this library and review the activity history.</div>", unsafe_allow_html=True)
-    with st.expander("ï¼‹ Add a staff account"):
+    with st.expander("+ Add a staff account"):
         with st.form("create_staff",clear_on_submit=True):
             c1,c2=st.columns(2); staff_name=c1.text_input("Full name"); staff_username=c2.text_input("Username"); c1,c2=st.columns(2); staff_password=c1.text_input("Temporary password (12+ characters)",type="password"); staff_role=c2.selectbox("Role",["Administrator","Librarian","Viewer"])
             if st.form_submit_button("Create staff account",type="primary"):
@@ -584,7 +584,7 @@ elif section == "Staff access":
                 else:
                     try:
                         auth.create_user(current_user["organization_id"],staff_username,staff_name,staff_password,staff_role)
-                        audit("staff_account_created",f"{staff_username.strip()} Â· {staff_role}")
+                        audit("staff_account_created",f"{staff_username.strip()} | {staff_role}")
                         st.success(f"Account created for {staff_name}."); st.rerun()
                     except (ValueError,sqlite3.IntegrityError) as error: st.error(str(error) if isinstance(error,ValueError) else "That username is already in use.")
     users=auth.list_users(current_user["organization_id"])
@@ -595,18 +595,18 @@ elif section == "Staff access":
         if editable:
             editable_by_id={int(user["id"]):user for user in editable}
             with st.expander("Update staff access"):
-                selected_user_id=st.selectbox("Staff account",list(editable_by_id),format_func=lambda user_id:f"{editable_by_id[user_id]['full_name']} Â· {editable_by_id[user_id]['username']}",key="access_user")
+                selected_user_id=st.selectbox("Staff account",list(editable_by_id),format_func=lambda user_id:f"{editable_by_id[user_id]['full_name']} | {editable_by_id[user_id]['username']}",key="access_user")
                 selected_user=editable_by_id[selected_user_id]
                 with st.form("update_staff"):
                     updated_role=st.selectbox("Role",["Administrator","Librarian","Viewer"],index=["Administrator","Librarian","Viewer"].index(selected_user["role"]))
                     active=st.checkbox("Account active",value=bool(selected_user["active"]))
                     if st.form_submit_button("Save access changes",type="primary"):
                         auth.update_user(current_user,int(selected_user["id"]),updated_role,active)
-                        audit("staff_access_updated",f"{selected_user['username']} Â· {updated_role} Â· active={active}")
+                        audit("staff_access_updated",f"{selected_user['username']} | {updated_role} | active={active}")
                         st.success("Staff access updated."); st.rerun()
             with st.expander("Reset a staff password"):
                 with st.form("reset_staff_password"):
-                    reset_user_id=st.selectbox("Staff account",list(editable_by_id),format_func=lambda user_id:f"{editable_by_id[user_id]['full_name']} Â· {editable_by_id[user_id]['username']}",key="reset_user")
+                    reset_user_id=st.selectbox("Staff account",list(editable_by_id),format_func=lambda user_id:f"{editable_by_id[user_id]['full_name']} | {editable_by_id[user_id]['username']}",key="reset_user")
                     reset_user=editable_by_id[reset_user_id]
                     reset_password=st.text_input("New password (12+ characters)",type="password")
                     if st.form_submit_button("Reset password"):
@@ -618,7 +618,7 @@ elif section == "Staff access":
     with st.expander("Audit history"):
         audit_rows=query("SELECT occurred_at AS Time,actor AS Staff,action AS Action,details AS Details FROM audit_log ORDER BY id DESC LIMIT 200")
         st.dataframe(audit_rows,use_container_width=True,hide_index=True)
-        st.download_button("Download audit history Â· CSV",audit_rows.to_csv(index=False).encode("utf-8-sig"),"shelfwise-audit.csv","text/csv")
+        st.download_button("Download audit history | CSV",audit_rows.to_csv(index=False).encode("utf-8-sig"),"shelfwise-audit.csv","text/csv")
     with st.expander("Download a library database backup"):
         st.warning("This backup contains member and loan records. Store it securely and limit access.")
         with sqlite3.connect(current_user["database_path"]) as source:
@@ -663,6 +663,6 @@ elif section == "Settings":
             audit("settings_updated",organization.strip())
             st.success("Library settings saved."); st.rerun()
     st.divider(); st.subheader("Your data")
-    total,loans,members,overdue=metric_data(); st.markdown(f"<div class='note'>Your records are stored locally in <code>library.db</code> alongside this app. Current workspace: {total} copies Â· {members} members Â· {loans} active loans.</div>",unsafe_allow_html=True)
+    total,loans,members,overdue=metric_data(); st.markdown(f"<div class='note'>Your records are stored locally in <code>library.db</code> alongside this app. Current workspace: {total} copies | {members} members | {loans} active loans.</div>",unsafe_allow_html=True)
 
 
